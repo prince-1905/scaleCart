@@ -14,6 +14,9 @@ x-db-env: &db-env
   DB_USER: scalecart
   DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env (see .env.example)}
   DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+  # Phase 14: extra orders shards (shard 0 = scalecart_orders on mysql). Empty (ORDER_SHARDS=) = not sharded.
+  # Which customers live where is the bucket map in scalecart_orders.shard_buckets (move with dist/move-bucket.js).
+  ORDER_SHARDS: ${ORDER_SHARDS-mysql-orders-1:3306}
 
 services:
   mysql:
@@ -43,6 +46,35 @@ services:
     volumes:
       - mysql-data:/var/lib/mysql
       - ./infra/mysql/init:/docker-entrypoint-initdb.d:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+
+  # Phase 14: orders shard 1. A second MySQL server for the orders module only (orders, order_items, idempotency
+  # keys, outbox); which customers' orders live here is decided by the bucket map. Same CPU/memory caps as `mysql`,
+  # so E18 compares equal servers. Only the app's grants script runs here (no replica, payments or identity users).
+  mysql-orders-1:
+    image: mysql:8.4.13
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env (see .env.example)}
+      MYSQL_USER: scalecart
+      MYSQL_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env (see .env.example)}
+    command:
+      - --innodb-buffer-pool-size=512M
+      - --server-id=11
+    ports:
+      - "127.0.0.1:${MYSQL_ORDERS_1_PORT:-3309}:3306"
+    volumes:
+      - mysql-orders-1-data:/var/lib/mysql
+      - ./infra/mysql/init/01-grants.sql:/docker-entrypoint-initdb.d/01-grants.sql:ro
     deploy:
       resources:
         limits:
@@ -237,6 +269,10 @@ services:
       OPENSEARCH_URL: http://opensearch:9200
     depends_on:
       mysql:
+        condition: service_healthy
+      # Phase 14: migrations (and dist/move-bucket.js) need every orders shard. The API and worker don't wait for it:
+      # a shard that is down only affects its own customers.
+      mysql-orders-1:
         condition: service_healthy
     restart: "no"
 
@@ -617,6 +653,7 @@ volumes:
   opensearch-data:
   mysql-data:
   mysql-replica-data:
+  mysql-orders-1-data:
   rabbitmq-data:
   prometheus-data:
   grafana-data:

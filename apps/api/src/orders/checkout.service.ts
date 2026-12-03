@@ -14,6 +14,8 @@ import { DataSource } from 'typeorm';
 import { CartService } from '../cart/cart.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
 import { uuidv7 } from '../common/uuid.js';
+import { newOrderId } from './shards/buckets.js';
+import { isConnectionError, OrderShards, ShardUnavailableError, type Shard } from './shards/order-shards.js';
 import { ENV, type Env, type NotifyMode } from '../config/env.js';
 import { isDuplicateKey, type WriteResult } from '../database/database.js';
 import { DropsService, type DropClaim } from '../drops/drops.service.js';
@@ -48,6 +50,9 @@ export interface CheckoutResult {
  * running after that has already been given up on by the client.
  */
 const STALE_CLAIM_SECONDS = 30;
+
+/** The customer's orders shard for this checkout (Phase 14). */
+type Target = Shard & { bucket: number };
 
 type Claim =
   | { kind: 'claimed'; orderId: string }
@@ -88,6 +93,7 @@ export class CheckoutService {
     private readonly mailer: MailerService,
     private readonly drops: DropsService,
     private readonly reads: ReadReplica,
+    private readonly shards: OrderShards,
     @Inject(ENV) env: Env,
   ) {
     this.notifyMode = env.notifyMode;
@@ -97,7 +103,16 @@ export class CheckoutService {
   async checkout(userId: string, key: string, dto: CheckoutDto, email?: string): Promise<CheckoutResult> {
     // The waiting-room pass is left out of the fingerprint: a retry may carry a freshly issued pass.
     const { dropPass: _pass, ...request } = dto;
-    const claim = await this.claim(userId, key, sha256(JSON.stringify(request)));
+    // Phase 14: everything this checkout writes (key, order, lines, event) belongs to this customer, so it all goes to
+    // their shard, in one ordinary transaction. A bucket being moved right now → 503 before any work.
+    const target = this.shards.forWrite(userId);
+    let claim: Claim;
+    try {
+      // Through the shard's breaker: while this shard keeps failing, its customers get 503 at once instead of queueing.
+      claim = await this.shards.on(target.index, () => this.claim(target, userId, key, sha256(JSON.stringify(request))));
+    } catch (err) {
+      throw this.shardError(err, target);
+    }
     switch (claim.kind) {
       case 'replay':
         this.count('replayed');
@@ -116,10 +131,10 @@ export class CheckoutService {
 
     let order: OrderView;
     try {
-      order = await this.placeOrder(userId, key, claim.orderId, dto, email);
+      order = await this.placeOrder(target, userId, key, claim.orderId, dto, email);
     } catch (err) {
       // Free the key: nothing was sold, so the client may retry with the same key.
-      await this.releaseClaim(userId, key).catch((e) =>
+      await this.releaseClaim(target, userId, key).catch((e) =>
         this.logger.error({ err: e, userId, key }, 'could not release idempotency claim'),
       );
       if (err instanceof OutOfStockError) {
@@ -131,15 +146,19 @@ export class CheckoutService {
           productId: err.productId,
         });
       }
-      this.count(err instanceof HttpException ? 'rejected' : 'error');
-      throw err;
+      const failure = this.shardError(err, target);
+      this.count(failure instanceof ShardUnavailableError ? 'shard_unavailable' : failure instanceof HttpException ? 'rejected' : 'error');
+      throw failure;
     }
 
     this.count('created');
-    // Phase 13: "My orders" must show this order at once, even if the read replica is a moment behind.
-    await this.reads
-      .rememberWrite(userId, this.db)
-      .catch((err) => this.logger.warn({ err, userId }, 'could not remember the write for read-your-writes'));
+    // Phase 13: "My orders" must show this order at once, even if the read replica is a moment behind. (Sharded: orders
+    // reads go to the shard itself, no replica involved.)
+    if (!this.shards.sharded) {
+      await this.reads
+        .rememberWrite(userId, this.db)
+        .catch((err) => this.logger.warn({ err, userId }, 'could not remember the write for read-your-writes'));
+    }
     // After the order is safe. If this fails, a leftover cart line is harmless.
     // "Buy now" never came from the cart, so the cart stays exactly as it was.
     if (!dto.buyNow) {
@@ -151,6 +170,7 @@ export class CheckoutService {
   }
 
   private async placeOrder(
+    target: Target,
     userId: string,
     key: string,
     orderId: string,
@@ -216,7 +236,10 @@ export class CheckoutService {
       createdAt: new Date().toISOString(),
     };
     try {
-      await this.db.transaction(async (m) => {
+      await target.db.transaction(async (m) => {
+        // Phase 14: may this server still take writes for this customer's bucket? (A bucket move waits for us, then
+        // turns later checkouts away, so its copy can't miss an order.)
+        await this.shards.fence(m, target.bucket);
         await m.insert(Order, { id: orderId, userId, status: order.status, totalCents });
         await m.insert(
           OrderItem,
@@ -285,20 +308,31 @@ export class CheckoutService {
    * of two identical requests arriving together, the primary key lets one through.
    * Timestamps come from the database clock (NOW) so app servers' clocks don't matter.
    */
-  private async claim(userId: string, key: string, requestHash: string): Promise<Claim> {
-    const orderId = uuidv7();
-    try {
-      await this.db.query(
+  private async claim(target: Target, userId: string, key: string, requestHash: string): Promise<Claim> {
+    // Phase 14: the id carries the customer's bucket, so a payment webhook (which only knows the order id) finds the
+    // right shard without asking all of them.
+    const orderId = this.shards.sharded ? newOrderId(target.bucket) : uuidv7();
+    const insert = (q: (sql: string, params: unknown[]) => Promise<unknown>) =>
+      q(
         `INSERT INTO idempotency_keys (user_id, idem_key, request_hash, order_id, status, claimed_at)
          VALUES (?, ?, ?, ?, 'in_progress', NOW(3))`,
         [userId, key, requestHash, orderId],
       );
+    try {
+      if (this.shards.sharded) {
+        await target.db.transaction(async (m) => {
+          await this.shards.fence(m, target.bucket);
+          await insert((sql, params) => m.query(sql, params));
+        });
+      } else {
+        await insert((sql, params) => target.db.query(sql, params));
+      }
       return { kind: 'claimed', orderId };
     } catch (err) {
       if (!isDuplicateKey(err)) throw err;
     }
 
-    const existing = await this.db.getRepository(IdempotencyKey).findOneBy({ userId, key });
+    const existing = await target.db.getRepository(IdempotencyKey).findOneBy({ userId, key });
     // Gone already: the first request just failed and released it. Retrying is safe.
     if (!existing) return { kind: 'in_progress' };
     if (existing.requestHash !== requestHash) return { kind: 'mismatch' };
@@ -306,7 +340,7 @@ export class CheckoutService {
 
     // Still in progress. Take it over only if it looks abandoned; reusing its order id
     // makes the inventory reservation (keyed by order id) a no-op if it already happened.
-    const takeover: WriteResult = await this.db.query(
+    const takeover: WriteResult = await target.db.query(
       `UPDATE idempotency_keys SET claimed_at = NOW(3)
         WHERE user_id = ? AND idem_key = ? AND status = 'in_progress'
           AND claimed_at < NOW(3) - INTERVAL ${STALE_CLAIM_SECONDS} SECOND`,
@@ -336,10 +370,15 @@ export class CheckoutService {
     );
   }
 
-  private async releaseClaim(userId: string, key: string) {
-    await this.db
+  private async releaseClaim(target: Target, userId: string, key: string) {
+    await target.db
       .getRepository(IdempotencyKey)
       .delete({ userId, key, status: 'in_progress' });
+  }
+
+  /** "The customer's shard is unreachable" becomes a 503 for this customer; anything else stays as it was. */
+  private shardError(err: unknown, target: Target): unknown {
+    return isConnectionError(err) ? new ShardUnavailableError(target.index) : err;
   }
 
   private count(outcome: string) {

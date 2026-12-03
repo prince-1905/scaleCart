@@ -1,9 +1,7 @@
 import { currentTraceparent } from '../common/trace-context.js';
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { InjectDataSource } from '@nestjs/typeorm';
 import type { ConsumeMessage } from 'amqplib';
 import { createHash } from 'node:crypto';
-import { DataSource } from 'typeorm';
 import { InventoryService } from '../inventory/inventory.service.js';
 import { RabbitService } from '../messaging/rabbit.service.js';
 import {
@@ -40,7 +38,6 @@ export class PaymentCapturedConsumer implements OnApplicationBootstrap {
   private readonly logger = new Logger(PaymentCapturedConsumer.name);
 
   constructor(
-    @InjectDataSource('orders') private readonly db: DataSource,
     private readonly rabbit: RabbitService,
     private readonly lifecycle: OrderLifecycle,
     private readonly inventory: InventoryService,
@@ -83,7 +80,8 @@ export class PaymentCapturedConsumer implements OnApplicationBootstrap {
 
   /** Exposed for tests: settle one captured payment, return what happened to the order. */
   async apply(event: PaymentCapturedEvent): Promise<OrderPaymentResult> {
-    const result = await this.db.transaction(async (m) => {
+    // Phase 14: on the order's shard, after its bucket's fence (a moving bucket → error → retried 5 s later).
+    const result = await this.lifecycle.inOrderTransaction(event.orderId, async (m) => {
       const marked = await this.lifecycle.markPaid(event.orderId, event.paymentId, m);
       const outcome: OrderPaymentResult = marked === 'not_found' ? 'cancelled' : marked;
       const replyEvent: OrderPaymentResultEvent = { orderId: event.orderId, paymentId: event.paymentId, result: outcome };

@@ -8,6 +8,7 @@ import { Roles } from '../common/auth.js';
 import { UUID_PATTERN } from '../common/uuid.js';
 import { UserDirectory } from '../identity/user-directory.js';
 import { Order, OrderItem, type OrderStatus } from './order.entity.js';
+import { OrderShards } from './shards/order-shards.js';
 
 const STATUSES = ['pending_payment', 'paid', 'cancelled'] as const;
 
@@ -31,17 +32,31 @@ class AdminOrdersQuery {
 /**
  * Every customer's orders, for the shop's staff. Customers only ever see their own (OrdersService). Phase 13: from the
  * read replica (a moment old is fine for a dashboard; the stats scan no longer competes with checkout).
+ *
+ * Phase 14 (sharded): every question here is about ALL customers, so it asks every shard at once and merges the
+ * answers (scatter-gather). That is the price of sharding: these get as slow as the slowest shard. A shard that is
+ * down, or slower than SHARD_READ_TIMEOUT_MS, doesn't break the page: the answer lists it in `unavailableShards`.
  */
 @Injectable()
 export class OrdersAdmin {
   constructor(
     @InjectDataSource('orders') private readonly primary: DataSource,
     private readonly reads: ReadReplica,
+    private readonly shards: OrderShards,
   ) {}
 
-  /** Newest first, keyset-paginated on the time-ordered UUIDv7 id (uses the primary key or ix_orders_status_created). */
-  list(query: AdminOrdersQuery) {
-    return this.reads.read('orders', this.primary, (db) => this.listFrom(db, query));
+  /**
+   * Newest first, keyset-paginated on the time-ordered UUIDv7 id (uses the primary key or ix_orders_status_created).
+   * Sharded: each shard returns its newest `limit + 1` before the cursor; merged by id (= by time), the first `limit`
+   * are the right page, because no shard can have a newer order that it didn't return.
+   */
+  async list(query: AdminOrdersQuery) {
+    if (!this.shards.sharded) return { ...(await this.reads.read('orders', this.primary, (db) => this.listFrom(db, query))), unavailableShards: [] };
+    const { results, unavailable } = await this.shards.scatter((db) => this.listFrom(db, query), undefined, { deadline: true });
+    const merged = results.flatMap((r) => r.value.items).sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    const more = merged.length > query.limit || results.some((r) => r.value.nextBefore !== null);
+    const items = merged.slice(0, query.limit);
+    return { items, nextBefore: more && items.length ? items[items.length - 1].id : null, unavailableShards: unavailable };
   }
 
   private async listFrom(db: DataSource, query: AdminOrdersQuery) {
@@ -61,8 +76,23 @@ export class OrdersAdmin {
   }
 
   /** Orders and money per status: all time, and the last 24 hours. */
-  stats() {
-    return this.reads.read('orders', this.primary, (db) => this.statsFrom(db));
+  async stats() {
+    if (!this.shards.sharded) return { ...(await this.reads.read('orders', this.primary, (db) => this.statsFrom(db))), unavailableShards: [] };
+    // Sums add up across shards: each shard counts its own orders, the totals are the sum.
+    const { results, unavailable } = await this.shards.scatter((db) => this.statsFrom(db), undefined, { deadline: true });
+    const byStatus = Object.fromEntries(
+      STATUSES.map((s) => [
+        s,
+        results.reduce(
+          (sum, r) => {
+            const x = r.value.byStatus[s];
+            return { orders: sum.orders + x.orders, totalCents: sum.totalCents + x.totalCents, orders24h: sum.orders24h + x.orders24h, totalCents24h: sum.totalCents24h + x.totalCents24h };
+          },
+          { orders: 0, totalCents: 0, orders24h: 0, totalCents24h: 0 },
+        ),
+      ]),
+    );
+    return { byStatus, unavailableShards: unavailable };
   }
 
   private async statsFrom(db: DataSource) {
@@ -83,7 +113,8 @@ export class OrdersAdmin {
   }
 
   get(orderId: string) {
-    return this.reads.read('orders', this.primary, (db) => this.getFrom(db, orderId));
+    if (!this.shards.sharded) return this.reads.read('orders', this.primary, (db) => this.getFrom(db, orderId));
+    return this.shards.findByOrderId(orderId, (db) => this.getFrom(db, orderId));
   }
 
   private async getFrom(db: DataSource, orderId: string) {

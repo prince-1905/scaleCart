@@ -1,4 +1,4 @@
-import { loadEnv } from './env.js';
+import { loadEnv, parseOrderShards } from './env.js';
 
 const SECRET = 'x'.repeat(32);
 
@@ -19,6 +19,8 @@ describe('loadEnv', () => {
         databasePrefix: 'scalecart_',
         poolSize: 5,
         replica: null,
+        orderShards: [],
+        shardReadTimeoutMs: 2000,
       },
       jwtSecret: SECRET,
       identityUrl: 'http://127.0.0.1:3003',
@@ -124,5 +126,15 @@ describe('loadEnv', () => {
     expect(() =>
       loadEnv({ JWT_SECRET: SECRET, LAB_ENDPOINTS: 'true', STOCK_RESERVATION: 'magic' }),
     ).toThrow(/STOCK_RESERVATION/);
+  });
+
+  it('reads extra orders shards (Phase 14)', () => {
+    expect(parseOrderShards('mysql-orders-1:3306; db2:3310/scalecart_test_orders_2', 'scalecart_orders')).toEqual([
+      { host: 'mysql-orders-1', port: 3306, database: 'scalecart_orders' },
+      { host: 'db2', port: 3310, database: 'scalecart_test_orders_2' },
+    ]);
+    expect(parseOrderShards('', 'scalecart_orders')).toEqual([]);
+    expect(() => parseOrderShards('db2/x', 'scalecart_orders')).toThrow(/host:port/);
+    expect(() => parseOrderShards('db2:3306/bad-name;drop', 'scalecart_orders')).toThrow();
   });
 });

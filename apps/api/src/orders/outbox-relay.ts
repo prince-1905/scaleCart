@@ -11,6 +11,7 @@ import { DataSource } from 'typeorm';
 import { withTraceparent } from '../common/trace-context.js';
 import { RabbitService } from '../messaging/rabbit.service.js';
 import { MetricsService } from '../observability/metrics.service.js';
+import { OrderShards } from './shards/order-shards.js';
 
 const BATCH = 100;
 /** How often to look for new events when the outbox is empty (the upper bound on added delay). */
@@ -43,28 +44,21 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
   private running = false;
   private loop?: Promise<void>;
 
-  /** Every outbox this relay empties: orders (order.created, order.payment_result) and, since Phase 12, catalog. */
-  private readonly sources: { name: string; db: DataSource }[];
-
   constructor(
-    @InjectDataSource('orders') ordersDb: DataSource,
-    @InjectDataSource('catalog') catalogDb: DataSource,
+    private readonly shards: OrderShards,
+    @InjectDataSource('catalog') private readonly catalogDb: DataSource,
     private readonly rabbit: RabbitService,
     private readonly metrics: MetricsService,
   ) {
-    this.sources = [
-      { name: 'orders', db: ordersDb },
-      { name: 'catalog', db: catalogDb },
-    ];
-    const sources = this.sources;
+    const sources = () => this.sources();
     new Gauge({
       name: 'outbox_pending_events',
       help: 'Outbox events not yet published to RabbitMQ (backlog), per outbox.',
       labelNames: ['source'] as const,
       registers: [metrics.registry],
       async collect() {
-        for (const s of sources) {
-          const [row] = await s.db.query('SELECT COUNT(*) AS n FROM outbox WHERE published_at IS NULL');
+        for (const s of sources()) {
+          const [row] = await s.db.query('SELECT COUNT(*) AS n FROM outbox WHERE published_at IS NULL').catch(() => [{ n: NaN }]);
           this.set({ source: s.name }, Number(row.n));
         }
       },
@@ -82,10 +76,32 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
     await this.loop;
   }
 
-  /** Publishes one batch from each outbox. Returns how many events were published in total. */
+  /**
+   * Every outbox this relay empties: orders (order.created, order.payment_result) on each connected shard (Phase 14;
+   * shard 0 keeps the name "orders") and, since Phase 12, catalog.
+   */
+  private sources(): { name: string; db: DataSource }[] {
+    return [
+      ...this.shards.connected().map((s) => ({ name: s.index === 0 ? 'orders' : `orders_${s.index}`, db: s.db })),
+      { name: 'catalog', db: this.catalogDb },
+    ];
+  }
+
+  /**
+   * Publishes one batch from each outbox. Returns how many events were published in total. One shard failing (down)
+   * doesn't stop the others; its events wait in its outbox.
+   */
   async publishBatch(): Promise<number> {
     let total = 0;
-    for (const source of this.sources) total += await this.publishFrom(source.db);
+    let failure: unknown;
+    for (const source of this.sources()) {
+      try {
+        total += await this.publishFrom(source.db);
+      } catch (err) {
+        failure ??= err;
+      }
+    }
+    if (failure && total === 0) throw failure;
     return total;
   }
 

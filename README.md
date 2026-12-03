@@ -98,6 +98,7 @@ flowchart LR
 - **Money paths always read MySQL.** Redis only speeds things up (cache, queue tickets, the stock gate). If Redis goes
   down, drops pause but can never oversell.
 
+**New here? Start with [docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md)**: the whole project from scratch (every tool and why, where all the data lives, what happens on each click, what happens when parts break).
 Step-by-step journeys (no code): [docs/scalecart-workflow.md](docs/scalecart-workflow.md).
 
 ## What you can do in it

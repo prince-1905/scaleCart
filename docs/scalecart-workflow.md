@@ -672,6 +672,37 @@ read-your-writes 18–76 of 100 customers didn't see the order they had just pla
 average). Found: an overloaded replica was marked "down" and its reads flooded the primary (checkout p50 22–30 s);
 with the bulkhead checkout p50 0.6–0.7 s at the same load.
 
+### W. Orders split over two MySQL servers (Phase 14: sharding)
+
+```
+ customer id ──sha256 % 64──▶ bucket 0-63 ──map (shard_buckets, re-read every 1 s)──▶ shard 0 | shard 1
+ order id    ──6 bits of the id are the bucket──────────────────────────────────────▶ same map
+
+ shard 0   mysql / scalecart_orders            buckets 0-31 (+ the map table)
+ shard 1   mysql-orders-1 / scalecart_orders   buckets 32-63
+ (catalog, stock, carts, drops: still one database each on mysql; only orders are sharded)
+
+ checkout          claim key + order + lines + outbox event: all on the customer's shard, one normal transaction
+ "My orders"       the customer's shard only
+ payment webhook   order id → bucket → shard (old ids without a bucket: hinted shard, then ask every shard)
+ admin list/stats  ask every shard at once, merge newest first / add up   (scatter-gather)
+ worker jobs       outbox relay, payment expiry, cleanup: every shard
+ a shard is down   its customers: 503 at once (circuit breaker); others: normal; admin: answer + unavailableShards
+ a shard is slow   reads give up after 2 s (SHARD_READ_TIMEOUT_MS) → 503 / partial answer
+ move a bucket     node dist/move-bucket.js --buckets 32-39 --to 0
+                   map 'moving' (new writes 503) → wait 2 s → freeze the fence (waits for writes in progress)
+                   → copy → verify → switch the map → delete the old copy
+```
+
+**Analogy:** one phone book becomes two thinner books (A–M, N–Z). You always know which book a name is in, so you
+open only that one. "How many people live in the city?" means opening both. Moving a letter to the other book: stop
+writing that letter for a moment, copy the pages, check them, change the index card, tear out the old pages.
+**Measured (E18):** two servers on the same laptop disk: no more writes (416 vs 441/s, the shared disk is the limit);
+with each server's CPU the limit (0.5 CPU each): 101 → 195 and 122 → 241 checkouts/s (about 2×). Moving ~9–10k
+orders under traffic: writes of a bucket paused ~2.2–3 s, 0 lost in 7,799 orders. Shard down: the other half
+unaffected, and with the breaker 0 hanging checkouts (was 846). Found: a slow shard hung pages (fixed: deadline +
+breaker), `ER_SERVER_SHUTDOWN` → 500 (fixed), a moved in-progress key blocked a customer's retry (fixed).
+
 ---
 
 ## 6. How we watch it (observability)
@@ -707,6 +738,7 @@ with the bulkhead checkout p50 0.6–0.7 s at the same load.
 | Two gateways | One Kong: down = no API, restart = ~4 s of errors (E12c/d) | later |
 | Replica extras | One async replica: if the primary dies, nobody takes over automatically (no failover/promotion); the product-page cache still fills from the primary; a paid order's new status can be a moment stale in "My orders" (only checkout is remembered for read-your-writes) | later |
 | Search extras | One OpenSearch node (no replica); stock isn't in the search copy (sold-out items still show); no synonyms ("trainers" ≠ "sneaker"); a typo in the first letter isn't forgiven | later |
+| Sharding extras | Only orders are sharded; each shard is one server (no replica per shard, no failover); a *slow* shard still needs 20+ s to recover because checkouts accepted before the breaker opened stay queued (a per-shard in-flight limit would fix it, E18b); buckets are moved by hand (no automatic rebalancing); the two servers share one laptop disk | later |
 ---
 
 ## 8. How to tell it in an interview (2 minutes)

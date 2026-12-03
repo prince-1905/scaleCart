@@ -1,14 +1,14 @@
 import { Injectable } from '@nestjs/common';
-import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import type { DataSource } from 'typeorm';
 import type { WriteResult } from '../database/database.js';
+import { OrderShards } from './shards/order-shards.js';
 
 const BATCH = 1_000;
 
-/** Housekeeping on the orders database, run by the worker's cleanup jobs. */
+/** Housekeeping on the orders database (every shard that answers), run by the worker's cleanup jobs. */
 @Injectable()
 export class OrdersMaintenance {
-  constructor(@InjectDataSource('orders') private readonly db: DataSource) {}
+  constructor(private readonly shards: OrderShards) {}
 
   /** Nobody retries a click from yesterday: forget keys older than `hours`. */
   deleteIdempotencyKeysOlderThan(hours: number): Promise<number> {
@@ -28,9 +28,14 @@ export class OrdersMaintenance {
 
   /** Small batches keep each DELETE's locks short, so checkout isn't blocked behind cleanup. */
   private async deleteInBatches(sql: string, params: unknown[]): Promise<number> {
+    const { results } = await this.shards.scatter((db) => this.deleteOn(db, sql, params));
+    return results.reduce((sum, r) => sum + r.value, 0);
+  }
+
+  private async deleteOn(db: DataSource, sql: string, params: unknown[]): Promise<number> {
     let total = 0;
     for (;;) {
-      const result: WriteResult = await this.db.query(sql, params);
+      const result: WriteResult = await db.query(sql, params);
       total += result.affectedRows;
       if (result.affectedRows < BATCH) return total;
     }

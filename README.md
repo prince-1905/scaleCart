@@ -36,6 +36,7 @@ Razorpay (test mode) · Gemini · Docker Compose · Kubernetes (kind) · Prometh
 | Search on MySQL FULLTEXT: a typo = an empty page, and 50 searches/s used more than a whole MySQL core (the one checkout needs) | OpenSearch as a read copy (CQRS), kept in sync by outbox events; MySQL as the backup behind a circuit breaker and a bulkhead | Test queries found **20/20 vs 9/20** (typos 9/9 vs 0/9); MySQL CPU at 50 searches/s **~4.5% vs 100–124%**; an edit is searchable after **p50 0.8 s**. Failure tests found 3 bugs: the backup overloaded MySQL, the breaker re-opened itself 2,362×, a stopped OpenSearch broke the **cart** via slow DNS lookups (fixed: 0 failures) | [E15](docs/experiments/E15-search-cqrs.md) |
 | One MySQL served checkout AND every browsing read, incl. a dashboard that scans all orders | A read replica (async, GTID) for reads that may be a moment old; read-your-writes with `WAIT_FOR_EXECUTED_GTID_SET`; lag guard + bulkhead | Primary CPU **82–84% → 19–27%** at a moderate load. Without read-your-writes **18–76 of 100** customers didn't see the order they had just placed; with it **0 of 194** (0.8 ms extra). Found: an overloaded replica looked "down" and flooded the primary (checkout p50 22–30 s); with the bulkhead **0.6–0.7 s** | [E16](docs/experiments/E16-read-replica.md) |
 | The same order event delivered 10 times at once sent up to 10 confirmation emails: the worker checked "already sent?", sent, then recorded | Claim before sending: one INSERT (event id = primary key) decides who sends; losers skip or retry; stale claims are taken over | Redelivery storm: **196 and 169 emails → 20** for 20 orders (×2), **50 for 50** with 20 copies each | [E17](docs/experiments/E17-email-duplicates.md) |
+| Every order was written to one MySQL server: writes can't grow past one machine | Orders sharded by customer over two MySQL servers: hash → 64 buckets → a map; scatter-gather for admin pages; online bucket moves with a write fence; per-shard read deadline + circuit breaker | Each server CPU-limited: **101 → 195** and **122 → 241** checkouts/s with 2 servers (on one shared laptop disk: no gain, 416 vs 441). Moving ~10k orders under traffic: **0 lost** in 7,799 orders, writes paused ~2.2 s per bucket. Shard down: the other half unaffected; with the breaker **0** hanging checkouts (was 846) | [E18](docs/experiments/E18-sharding.md) |
 | An AI shopping assistant is slow and expensive | Measured where the time goes | Model rounds **1.2–1.8 s each**, our tools **16–113 ms**: latency = number of rounds | [E3.5](docs/experiments/E3.5-ai-assistant.md) |
 
 Also measured: one Node.js process handles ~4.3k trivial req/s, but 5 ms of CPU work drops that to ~150
@@ -189,7 +190,7 @@ apps/demo/             the earlier one-page demo (/demo/)
 infra/                 MySQL init, NGINX (edge), Kong (API gateway), Jaeger (tracing), Prometheus, Grafana (dashboards provisioned automatically)
 k8s/                   kind cluster, probes, autoscaler
 load-tests/            k6 scripts and the runner
-docs/experiments/      E0–E17: every experiment with its real numbers
+docs/experiments/      E0–E18: every experiment with its real numbers
 docs/interview-notes/  how to explain each phase: story → proof → fix → trade-off
 ```
 
@@ -197,7 +198,7 @@ docs/interview-notes/  how to explain each phase: story → proof → fix → tr
 
 | | |
 |---|---|
-| ✅ Done | Shop core, caching, queues + outbox, Razorpay payments, drops + waiting room, Redis stock gate, Kubernetes, AI assistant, React storefront + admin, API-wide rate limiting, two-step login (authenticator app), payments as its own service, API gateway (Kong), distributed tracing (OpenTelemetry + Jaeger), identity as its own service (RS256 tokens), search engine + CQRS (OpenSearch), MySQL read replica |
+| ✅ Done | Shop core, caching, queues + outbox, Razorpay payments, drops + waiting room, Redis stock gate, Kubernetes, AI assistant, React storefront + admin, API-wide rate limiting, two-step login (authenticator app), payments as its own service, API gateway (Kong), distributed tracing (OpenTelemetry + Jaeger), identity as its own service (RS256 tokens), search engine + CQRS (OpenSearch), MySQL read replica, orders sharded over two MySQL servers |
 | Next | Other system-design topics (CDN…) · cloud load tests |
 What isn't built yet, honestly: real refunds in live test mode, reconciliation of lost webhooks, push "your turn"
 notifications (the drop page polls), and Lighthouse or real-browser tests for the shop.

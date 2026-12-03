@@ -4,21 +4,30 @@ import { DataSource } from 'typeorm';
 import { ReadReplica } from '../database/read-replica.js';
 import type { OrderView } from './checkout.service.js';
 import { Order, OrderItem } from './order.entity.js';
+import { OrderShards } from './shards/order-shards.js';
 
 /**
  * The orders module's read side: a customer's own orders only. Phase 13: read from the replica when it has the
- * customer's recent writes (read-your-writes), else from the primary.
+ * customer's recent writes (read-your-writes), else from the primary. Phase 14 (sharded): all of a customer's orders are
+ * on their shard (old ones were moved there with their bucket), so this reads that one shard.
  */
 @Injectable()
 export class OrdersService {
   constructor(
     @InjectDataSource('orders') private readonly primary: DataSource,
     private readonly reads: ReadReplica,
+    private readonly shards: OrderShards,
   ) {}
+
+  /** Not sharded: as in Phase 13 (replica when it is safe). Sharded: the customer's own shard. */
+  private readOwn<T>(userId: string, run: (db: DataSource) => Promise<T>): Promise<T> {
+    if (!this.shards.sharded) return this.reads.readForUser('orders', this.primary, userId, run);
+    return this.shards.on(this.shards.forUser(userId).index, run, { deadline: true });
+  }
 
   /** Newest first, keyset-paginated on the time-ordered UUIDv7 id. */
   list(userId: string, limit: number, before?: string) {
-    return this.reads.readForUser('orders', this.primary, userId, (db) => this.listFrom(db, userId, limit, before));
+    return this.readOwn(userId, (db) => this.listFrom(db, userId, limit, before));
   }
 
   private async listFrom(db: DataSource, userId: string, limit: number, before?: string) {
@@ -41,7 +50,7 @@ export class OrdersService {
   }
 
   get(userId: string, orderId: string): Promise<OrderView | null> {
-    return this.reads.readForUser('orders', this.primary, userId, (db) => this.getFrom(db, userId, orderId));
+    return this.readOwn(userId, (db) => this.getFrom(db, userId, orderId));
   }
 
   private async getFrom(db: DataSource, userId: string, orderId: string): Promise<OrderView | null> {

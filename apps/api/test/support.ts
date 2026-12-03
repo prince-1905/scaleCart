@@ -73,6 +73,16 @@ export const TEST_ENV: NodeJS.ProcessEnv = {
   SEARCH_INDEX: 'test-products',
 };
 
+/**
+ * Phase 14: the sharded suite's own databases (prefix scalecart_tshard_): shard 0 = scalecart_tshard_orders, shard 1 =
+ * scalecart_tshard_orders_1, both on the test MySQL. Separate from scalecart_test_*, because moving buckets there
+ * would move the orders of other test files running at the same time.
+ */
+export const SHARDED_ENV: NodeJS.ProcessEnv = {
+  DB_PREFIX: 'scalecart_tshard_',
+  ORDER_SHARDS: `${TEST_ENV.DB_HOST}:${TEST_ENV.DB_PORT}/scalecart_tshard_orders_1`,
+};
+
 export async function startApp(
   adapter: HttpAdapterName = 'fastify',
   overrides: NodeJS.ProcessEnv = {},

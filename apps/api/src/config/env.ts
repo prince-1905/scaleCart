@@ -44,6 +44,37 @@ export interface DbConfig {
   poolSize: number;
   /** Phase 13: the read replica, or null: every read goes to the primary. */
   replica: ReplicaConfig | null;
+  /**
+   * Phase 14: extra orders shards (shard 1, 2, ...). Shard 0 is always `<prefix>orders` on the main server.
+   * Empty = not sharded (everything as before Phase 14).
+   */
+  orderShards: ShardTarget[];
+  /**
+   * Phase 14: how long a READ waits for one shard (SHARD_READ_TIMEOUT_MS). After that the shard counts as unavailable:
+   * a customer's own read gets 503, an every-shard read (admin) answers without it. A slow shard must not hang pages.
+   */
+  shardReadTimeoutMs: number;
+}
+
+export interface ShardTarget {
+  host: string;
+  port: number;
+  /** Database name on that server (default `<prefix>orders`; the e2e tests put two shards on one server). */
+  database: string;
+}
+
+/** `ORDER_SHARDS=host:port[/database];host:port[/database]` → shard 1, shard 2, ... */
+export function parseOrderShards(value: string | undefined, defaultDatabase: string): ShardTarget[] {
+  if (!value?.trim()) return [];
+  return value
+    .split(/[;,]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const m = /^([^:/]+):(\d+)(?:\/([a-z0-9_]+))?$/.exec(entry);
+      if (!m) throw new Error(`ORDER_SHARDS: expected host:port[/database], got "${entry}"`);
+      return { host: m[1], port: Number(m[2]), database: m[3] ?? defaultDatabase };
+    });
 }
 
 export interface ReplicaConfig {
@@ -208,6 +239,8 @@ export function loadDbConfig(source: NodeJS.ProcessEnv = process.env): DbConfig 
             readYourWritesTtlMs: positiveInt(source, 'READ_YOUR_WRITES_TTL_MS', 10_000),
           }
         : null,
+    orderShards: parseOrderShards(source.ORDER_SHARDS, `${source.DB_PREFIX ?? 'scalecart_'}orders`),
+    shardReadTimeoutMs: positiveInt(source, 'SHARD_READ_TIMEOUT_MS', 2_000),
   };
 }
 

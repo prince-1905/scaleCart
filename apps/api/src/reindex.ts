@@ -44,7 +44,7 @@ async function copy(target: string, where = '', params: unknown[] = []): Promise
       .getMany();
     if (rows.length === 0) return copied;
     await index.bulkPut(
-      rows.map((p) => toDocument({ id: p.id, sku: p.sku, name: p.name, description: p.description, category: p.category, priceCents: p.priceCents })),
+      rows.map((p) => toDocument({ id: p.id, sku: p.sku, name: p.name, description: p.description, category: p.category, priceCents: p.priceCents, imageVersion: p.imageVersion ?? null })),
       target,
     );
     copied += rows.length;

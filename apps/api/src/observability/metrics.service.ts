@@ -156,6 +156,23 @@ export class MetricsService {
   });
 
   /** Calls from the shop to the payments service: ok, error, open (refused by the circuit breaker). */
+  /** Phase 15: product photo resizes done by THIS process (each one is a CDN miss, or a request without a CDN). */
+  readonly mediaResizes = new Counter({
+    name: 'media_resizes_total',
+    help: 'Product photo resize requests, by result (ok, not_found, busy = refused by the bulkhead).',
+    labelNames: ['result'] as const,
+    registers: [this.registry],
+  });
+
+  /** Phase 15: time to read, shrink and encode one photo (CPU on libuv's thread pool). */
+  readonly mediaResizeSeconds = new Histogram({
+    name: 'media_resize_seconds',
+    help: 'Time to produce one resized product photo.',
+    labelNames: ['width'] as const,
+    buckets: [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],
+    registers: [this.registry],
+  });
+
   /** Product searches by who answered (Phase 12): opensearch, mysql (chosen), mysql-fallback (OpenSearch failed). */
   readonly searches = new Counter({
     name: 'product_searches_total',

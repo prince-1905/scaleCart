@@ -134,6 +134,12 @@ export interface Env {
   /** Cache-aside for public product reads. Off = every read goes to MySQL (for experiments). */
   cacheEnabled: boolean;
   cacheTtlSeconds: number;
+  /** Phase 15: where original product photos are kept (a stand-in for object storage such as S3). */
+  mediaDir: string;
+  /** Phase 15 (E19b): photo resizes running at once in this process; more wait in a short line (MEDIA_RESIZE_QUEUE). */
+  mediaResizeConcurrency: number;
+  /** Phase 15: resizes allowed to wait for a slot; beyond that a quick 503 media_busy instead of piling up. */
+  mediaResizeQueue: number;
   /** Serves the Swagger UI at /docs and the OpenAPI document at /docs-json. */
   apiDocs: boolean;
   role: ProcessRole;
@@ -314,6 +320,9 @@ export function loadEnv(
     redisUrl: source.REDIS_URL ?? 'redis://127.0.0.1:6379',
     cacheEnabled: bool(source.CACHE_ENABLED, true),
     cacheTtlSeconds: positiveInt(source, 'CACHE_TTL_SECONDS', 60),
+    mediaDir: source.MEDIA_DIR ?? 'media',
+    mediaResizeConcurrency: positiveInt(source, 'MEDIA_RESIZE_CONCURRENCY', 2),
+    mediaResizeQueue: positiveInt(source, 'MEDIA_RESIZE_QUEUE', 16),
     apiDocs: bool(source.API_DOCS, true),
     role,
     notifyMode,

@@ -16,6 +16,8 @@ WORKDIR /app
 COPY --from=build --chown=node:node /app/package.json ./
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
+# Phase 15: product photos (a named volume mounted here takes this owner on first use, so node can write to it).
+RUN mkdir -p /data/media && chown node:node /data/media
 USER node
 EXPOSE 3000
 # Exec form so Node is PID 1 and receives SIGTERM directly (needed for graceful shutdown).

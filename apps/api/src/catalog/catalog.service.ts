@@ -35,6 +35,8 @@ export interface ProductView {
   description: string;
   category: string | null;
   priceCents: number;
+  /** Phase 15: photo version for /media/products/<id>/<version>/<width>.webp; null = no photo. */
+  imageVersion: number | null;
 }
 
 export interface ProductPage {
@@ -50,10 +52,11 @@ const toView = (p: Product): ProductView => ({
   description: p.description,
   category: p.category,
   priceCents: p.priceCents,
+  imageVersion: p.imageVersion ?? null,
 });
 
 /** Bump when ProductView's shape changes, so old cached JSON is simply never read again. */
-const productKey = (id: number) => `catalog:product:v2:${id}`;
+const productKey = (id: number) => `catalog:product:v3:${id}`;
 
 const RELEVANCE = 'MATCH (p.name, p.description) AGAINST (:search IN BOOLEAN MODE)';
 
@@ -326,6 +329,7 @@ export class CatalogService {
         description: dto.description,
         category: dto.category ?? null,
         priceCents: dto.priceCents,
+        imageVersion: null,
       };
     } catch (err) {
       if (isDuplicateKey(err)) throw new ConflictException(`sku ${dto.sku} already exists`);
@@ -344,6 +348,16 @@ export class CatalogService {
       return result.affected;
     });
     if (!affected) throw new NotFoundException('product not found');
+    await this.cache.invalidate(productKey(id));
+    return (await this.getById(id))!;
+  }
+
+  /** Phase 15: points the product at a new photo version (its file is already stored); same outbox + cache steps as update. */
+  async setImageVersion(id: number, imageVersion: number): Promise<ProductView> {
+    await this.products.manager.transaction(async (m) => {
+      await m.update(Product, { id }, { imageVersion });
+      await recordChange(m, id);
+    });
     await this.cache.invalidate(productKey(id));
     return (await this.getById(id))!;
   }

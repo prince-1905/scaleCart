@@ -28,7 +28,7 @@ export function ProductCard({ product }: { product: Product }) {
   return (
     <article className="card group flex flex-col p-3 transition hover:-translate-y-0.5 hover:shadow-lg animate-fade-up">
       <Link to={`/products/${product.id}`} className="flex flex-1 flex-col">
-        <ProductArt category={product.category} />
+        <ProductArt category={product.category} productId={product.id} imageVersion={product.imageVersion} />
         <p className="mt-3 text-xs font-medium uppercase tracking-wide text-slate-500">{categoryStyle(product.category).label}</p>
         <h3 className="mt-0.5 line-clamp-2 font-semibold leading-snug">{product.name}</h3>
       </Link>

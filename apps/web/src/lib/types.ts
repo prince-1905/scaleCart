@@ -7,6 +7,8 @@ export interface Product {
   description: string;
   category: Category | null;
   priceCents: number;
+  /** Phase 15: photo version (in the image URL); null or missing = no photo, show the emoji art. */
+  imageVersion?: number | null;
 }
 
 export interface ProductPage {

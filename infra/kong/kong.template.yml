@@ -19,11 +19,11 @@ services:
     write_timeout: 30000
     retries: 0                       # never replay a checkout behind the caller's back
     routes:
-      # Browse, search, product pages, drop pages: anyone, no token needed. (GET /drops/:id/stats is admin-only; it
+      # Browse, search, product pages, product photos (Phase 15), drop pages: anyone, no token needed. (GET /drops/:id/stats is admin-only; it
       # passes here without a gateway check and the shop refuses non-admins itself.)
       - name: shop-public-read
         methods: [GET, HEAD]
-        paths: [/products, /inventory, /drops, /health, /docs]
+        paths: [/products, /inventory, /drops, /media, /health, /docs]
         strip_path: false
       # Read-only MCP tools for AI clients, and the lab routes used by experiments (as before the gateway).
       - name: shop-public-other

@@ -21,6 +21,10 @@ export class Product {
   @Column({ name: 'price_cents', type: 'int', unsigned: true })
   priceCents: number;
 
+  /** Phase 15: the current photo's version (part of its URL), null = no photo. */
+  @Column({ name: 'image_version', type: 'int', unsigned: true, nullable: true })
+  imageVersion: number | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'datetime', precision: 3 })
   createdAt: Date;
 

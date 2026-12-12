@@ -2,10 +2,48 @@ import { createContext, useCallback, useContext, useState, type ReactNode } from
 import { categoryStyle } from '../lib/format';
 import type { Category } from '../lib/types';
 
-/** The product "photo": an emoji on its category's gradient (the catalog has no images). */
-export function ProductArt({ category, size = 'md' }: { category: Category | null; size?: 'sm' | 'md' | 'lg' }) {
+/** Phase 15: the photo sizes the API makes (/media/products/<id>/<version>/<width>.webp). */
+const IMAGE_WIDTHS = [320, 640, 1280] as const;
+/** How wide each art size is drawn on screen, so the browser picks the smallest photo that still looks sharp. */
+const IMAGE_SIZES = { sm: '56px', md: '(min-width: 1024px) 25vw, (min-width: 640px) 33vw, 50vw', lg: '(min-width: 768px) 50vw, 100vw' };
+
+export const imageUrl = (productId: number, version: number, width: number) => `/media/products/${productId}/${version}/${width}.webp`;
+
+/**
+ * The product photo, or (no photo yet) an emoji on its category's gradient.
+ * Photos: srcset lists every size, `sizes` says how wide it is drawn, the browser downloads one; loading="lazy" =
+ * photos below the screen aren't downloaded until you scroll. The URL has the photo's version, so it's cached forever.
+ */
+export function ProductArt({
+  category,
+  size = 'md',
+  productId,
+  imageVersion,
+  alt = '',
+}: {
+  category: Category | null;
+  size?: 'sm' | 'md' | 'lg';
+  productId?: number;
+  imageVersion?: number | null;
+  alt?: string;
+}) {
   const style = categoryStyle(category);
   const box = { sm: 'h-14 w-14 text-2xl rounded-xl', md: 'aspect-[4/3] text-5xl rounded-xl', lg: 'aspect-square text-8xl rounded-3xl' }[size];
+  if (productId && imageVersion) {
+    return (
+      <div className={`overflow-hidden bg-linear-to-br ${style.gradient} ${box}`}>
+        <img
+          src={imageUrl(productId, imageVersion, size === 'lg' ? 1280 : 640)}
+          srcSet={IMAGE_WIDTHS.map((w) => `${imageUrl(productId, imageVersion, w)} ${w}w`).join(', ')}
+          sizes={IMAGE_SIZES[size]}
+          alt={alt}
+          loading={size === 'lg' ? 'eager' : 'lazy'}
+          decoding="async"
+          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+        />
+      </div>
+    );
+  }
   return (
     <div className={`relative grid place-items-center overflow-hidden bg-linear-to-br ${style.gradient} ${box}`} aria-hidden>
       <div className="absolute -right-6 -top-6 h-24 w-24 rounded-full bg-white/20 blur-xl" />

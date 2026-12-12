@@ -15,6 +15,7 @@ const SHOES: ProductView = {
   description: 'Lightweight running shoes',
   category: 'footwear',
   priceCents: 249_900,
+  imageVersion: null,
 };
 
 function setup({ stock = 10, inCart = 0 } = {}) {

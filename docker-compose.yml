@@ -267,6 +267,10 @@ services:
       SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:-}
       # Used by `docker compose run --rm migrate node dist/reindex.js` (Phase 12: rebuild the search index).
       OPENSEARCH_URL: http://opensearch:9200
+      # Phase 15: `docker compose run --rm migrate node dist/seed-images.js` draws the first product photos here.
+      MEDIA_DIR: /data/media
+    volumes:
+      - media:/data/media
     depends_on:
       mysql:
         condition: service_healthy
@@ -342,6 +346,10 @@ services:
       TRUST_PROXY: "true"
       # Explicit heap cap (~75% of the memory limit) instead of V8's container-derived default.
       NODE_OPTIONS: --max-old-space-size=384
+      # Phase 15: original product photos (stand-in for S3), resized on request at /media/products/...
+      MEDIA_DIR: /data/media
+    volumes:
+      - media:/data/media
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -501,6 +509,12 @@ services:
       - ./apps/demo:/usr/share/nginx/demo:ro
       # The storefront's build output: run `npm run build` in apps/web first (see apps/web/README.md).
       - ./apps/web/dist:/usr/share/nginx/shop:ro
+    networks:
+      default: {}
+      # Phase 15: the "long-distance" link the CDN edge and far-origin use to reach us (fixed address: their delay
+      # rule and our set_real_ip_from match it).
+      wan:
+        ipv4_address: 10.250.15.10
     depends_on:
       gateway:
         condition: service_healthy
@@ -509,6 +523,55 @@ services:
         limits:
           cpus: "2.0"
           memory: 256M
+
+  # Phase 15 (CDN): an edge cache "near the shopper", http://localhost:8098. Its only way to our origin (lb) is the
+  # wan network, where every round trip takes ORIGIN_RTT_MS extra (tc netem, default 160 ms ~ India <-> US East).
+  # Keeps what the origin marks public; X-Cache-Status says HIT/MISS. Cache on tmpfs: `docker compose restart cdn-edge`
+  # = an empty (cold) edge. EDGE_CACHE_LOCK=off only for the stampede experiment (E19c).
+  cdn-edge:
+    build: ./infra/edge
+    image: scalecart/edge:dev
+    cap_add: [NET_ADMIN]
+    environment:
+      ORIGIN_IP: 10.250.15.10
+      ORIGIN_RTT_MS: ${ORIGIN_RTT_MS:-160}
+      EDGE_CACHE_LOCK: ${EDGE_CACHE_LOCK:-on}
+    volumes:
+      - ./infra/edge/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/edge/edge.conf.template:/etc/nginx/templates/default.conf.template:ro
+    tmpfs:
+      - /var/cache/nginx/edge:size=1100m
+    ports:
+      - "${EDGE_PORT:-8098}:80"
+    networks: [wan]
+    depends_on: [lb]
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1536M
+
+  # Phase 15: "no CDN" for comparison, http://localhost:8097. Same distance to the origin, no cache: a plain TCP
+  # pass-through, so every request pays the round trip.
+  far-origin:
+    build: ./infra/edge
+    image: scalecart/far-origin:dev
+    cap_add: [NET_ADMIN]
+    environment:
+      ORIGIN_IP: 10.250.15.10
+      ORIGIN_RTT_MS: ${ORIGIN_RTT_MS:-160}
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
+    volumes:
+      - ./infra/edge/far-origin.conf.template:/etc/nginx/templates/nginx.conf.template:ro
+    ports:
+      - "${FAR_ORIGIN_PORT:-8097}:80"
+    networks: [wan]
+    depends_on: [lb]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 128M
 
   # LAB ONLY (E12): the same edge, straight to the shop without the gateway, on port 8090.
   #   docker compose --profile lab up -d lb-direct
@@ -650,6 +713,8 @@ services:
       - prometheus
 
 volumes:
+  # Phase 15: original product photos (the shop's "S3 bucket").
+  media:
   opensearch-data:
   mysql-data:
   mysql-replica-data:
@@ -657,3 +722,11 @@ volumes:
   rabbitmq-data:
   prometheus-data:
   grafana-data:
+
+networks:
+  default: {}
+  # Phase 15: the "internet" between the CDN edge (or far-origin) and our origin. Fixed range: see lb and infra/edge.
+  wan:
+    ipam:
+      config:
+        - subnet: 10.250.15.0/24

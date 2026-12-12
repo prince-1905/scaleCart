@@ -1,5 +1,6 @@
 import { DynamicModule, Module, ValidationPipe } from '@nestjs/common';
-import { APP_PIPE } from '@nestjs/core';
+import { APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
+import { EdgeCacheInterceptor } from './common/edge-cache.js';
 import { AiModule } from './ai/ai.module.js';
 import { CartModule } from './cart/cart.module.js';
 import { CatalogModule } from './catalog/catalog.module.js';
@@ -40,6 +41,8 @@ export class AppModule {
       ],
       providers: [
         { provide: ENV, useValue: env },
+        // Phase 15: routes marked @EdgeCache say `public` (CDN may keep a copy); everything else stays private.
+        { provide: APP_INTERCEPTOR, useClass: EdgeCacheInterceptor },
         {
           provide: APP_PIPE,
           // whitelist + forbidNonWhitelisted: unknown fields are rejected, so a client

@@ -28,14 +28,14 @@ export function useProducts(filters: ProductFilters) {
     queryKey: ['products', filters],
     queryFn: () =>
       filtered || (filters.sort && filters.sort !== 'relevance')
-        ? api<Product[]>(`/products/search${query({ ...filters, limit: 20 })}`)
-        : api<ProductPage>(`/products${query({ limit: 20 })}`).then((page) => page.items),
+        ? api<Product[]>(`/products/search${query({ ...filters, limit: 20 })}`, { anonymous: true })
+        : api<ProductPage>(`/products${query({ limit: 20 })}`, { anonymous: true }).then((page) => page.items),
     placeholderData: (previous) => previous, // keep showing old results while new ones load: no flicker
   });
 }
 
 export function useProduct(id: number) {
-  return useQuery({ queryKey: ['product', id], queryFn: () => api<Product>(`/products/${id}`) });
+  return useQuery({ queryKey: ['product', id], queryFn: () => api<Product>(`/products/${id}`, { anonymous: true }) });
 }
 
 export function useStock(productId: number) {

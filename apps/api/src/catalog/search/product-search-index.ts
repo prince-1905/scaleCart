@@ -36,6 +36,8 @@ export const PRODUCT_MAPPING = {
       description: { type: 'text', analyzer: 'english' },
       category: { type: 'keyword' },
       priceCents: { type: 'integer' },
+      // Phase 15: only returned with results, never searched (index: false).
+      imageVersion: { type: 'integer', index: false },
       listed: { type: 'boolean' },
     },
   },
@@ -99,7 +101,12 @@ export class ProductSearchIndex {
     // 1 s search timeout (the e2e setup timed out on it under load).
     const admin = { requestTimeout: 30_000 };
     const exists = await this.client.indices.existsAlias({ name: this.alias }, admin);
-    if (exists.body) return;
+    if (exists.body) {
+      // Phase 15: a NEW field can be added to a live index in place (an existing field's type can't change: that
+      // needs a re-index). Without this the strict mapping refused every document with imageVersion.
+      await this.client.indices.putMapping({ index: this.alias, body: { properties: PRODUCT_MAPPING.mappings.properties } }, admin);
+      return;
+    }
     const index = `${this.alias}_1`;
     try {
       await this.client.indices.create({ index, body: { ...PRODUCT_MAPPING, aliases: { [this.alias]: {} } } }, admin);

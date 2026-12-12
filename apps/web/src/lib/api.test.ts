@@ -19,6 +19,15 @@ describe('api client', () => {
     expect((init.headers as Record<string, string>).authorization).toBe('Bearer A1');
   });
 
+  it('anonymous requests carry no token, so a CDN may answer them from its cache (Phase 15)', async () => {
+    tokens.set({ accessToken: 'A1', refreshToken: 'R1', expiresIn: 900 });
+    const fetchMock = vi.fn(async () => json(200, []));
+    vi.stubGlobal('fetch', fetchMock);
+    await api('/products/search?q=shoe', { anonymous: true });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect((init.headers as Record<string, string>).authorization).toBeUndefined();
+  });
+
   it('sends no Content-Type without a body (Fastify rejects an empty JSON body)', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);

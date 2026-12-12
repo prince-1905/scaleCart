@@ -92,13 +92,18 @@ export interface RequestOptions {
   body?: unknown;
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /**
+   * Phase 15: send no login token. For public catalog reads, which are the same for everyone: a request with a token
+   * is never answered from the CDN's cache (and the API wouldn't use the token there anyway).
+   */
+  anonymous?: boolean;
 }
 
 /** fetch with the access token, one automatic refresh on 401, and ApiError for non-2xx answers. */
 export async function send(path: string, options: RequestOptions = {}): Promise<Response> {
   const attempt = () => {
     const headers: Record<string, string> = { ...options.headers };
-    const access = tokens.get()?.accessToken;
+    const access = options.anonymous ? undefined : tokens.get()?.accessToken;
     if (access) headers.authorization = `Bearer ${access}`;
     if (options.body !== undefined) headers['content-type'] = 'application/json';
     return fetch(path, {
@@ -109,7 +114,7 @@ export async function send(path: string, options: RequestOptions = {}): Promise<
     });
   };
   let res = await attempt();
-  if (res.status === 401 && tokens.get() && (await refreshTokens())) res = await attempt();
+  if (res.status === 401 && !options.anonymous && tokens.get() && (await refreshTokens())) res = await attempt();
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as ApiErrorBody;
     throw new ApiError(res.status, body);

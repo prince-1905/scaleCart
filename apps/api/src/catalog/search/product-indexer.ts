@@ -84,6 +84,7 @@ export class ProductIndexer implements OnApplicationBootstrap {
         description: product.description,
         category: product.category,
         priceCents: product.priceCents,
+        imageVersion: product.imageVersion ?? null,
       }),
     );
     return 'indexed';

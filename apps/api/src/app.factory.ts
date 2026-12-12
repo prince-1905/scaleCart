@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter } from '@nestjs/platform-fastify';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module.js';
+import { installDefaultCacheControl } from './common/edge-cache.js';
 import type { Env } from './config/env.js';
 
 export async function createApp(
@@ -17,6 +18,9 @@ export async function createApp(
     env.httpAdapter === 'fastify'
       ? await NestFactory.create(module, new FastifyAdapter(), { ...options, rawBody: true })
       : await NestFactory.create(module, { ...options, rawBody: true });
+
+  // Phase 15: every response says `private, no-store` unless its route opts in to CDN caching (@EdgeCache).
+  installDefaultCacheControl(app, env.httpAdapter);
 
   if (env.apiDocs) {
     const config = new DocumentBuilder()

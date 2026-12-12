@@ -703,6 +703,33 @@ orders under traffic: writes of a bucket paused ~2.2–3 s, 0 lost in 7,799 orde
 unaffected, and with the breaker 0 hanging checkouts (was 846). Found: a slow shard hung pages (fixed: deadline +
 breaker), `ER_SERVER_SHUTDOWN` → 500 (fixed), a moved in-progress key blocked a customer's retry (fixed).
 
+
+### X. A CDN in front of the shop (Phase 15)
+
+```
+ shopper ─(next door)─▶ cdn-edge :8098 ─(+160 ms round trip, tc netem)─▶ lb → Kong → API      with a CDN
+ shopper ─(next door)─▶ far-origin :8097 ─(+160 ms, no cache)──────────▶ lb → Kong → API      "no CDN"
+
+ API says who may keep a copy (Cache-Control):
+   every response by default       private, no-store                       (set before any guard; errors too)
+   product list/search/page        public, max-age=0, s-maxage=30, stale-while-revalidate=30, stale-if-error=300
+   /media/products/<id>/<v>/<w>.webp   public, max-age=31536000, immutable  (new photo = new version = new URL)
+ edge:
+   copy marked public              keep it, answer repeats itself (X-Cache-Status: HIT)
+   many misses for one URL         one goes to the origin, the rest wait (cache lock)
+   origin failing / copy expired   serve the old copy (STALE), refresh in the background
+   request with a login token      never from the cache, never stored (BYPASS)
+ photos: original 1600 px in the media volume (stand-in for S3) → resized to 320/640/1280 WebP on request,
+         at most 2 at once + 16 waiting, the rest a quick 503 media_busy (bulkhead)
+```
+
+**Analogy:** local shops keep the popular items on the shelf, so customers don't drive to the factory; the factory is
+only called when a shop runs out. Personal orders are never stocked on the shelf.
+**Measured (E19):** home page for a new visitor 2.1 s → 0.19 s once the edge is warm (the very first visitor gains
+nothing). Without a CDN the origin managed ~1 visitor/s (photo resizing); with it 20/s at the same CPU, 82–83% hits.
+Found: resizing on every miss ran the API out of memory (OOM-killed) → bulkhead. 200 shoppers on one new photo: 1
+resize with the cache lock, ~20 resizes and ~180 refusals without. A price change shows on the edge within 30 s.
+API stopped 40 s: 100% of browsing through the edge kept working, 0.2–0.5% without it.
 ---
 
 ## 6. How we watch it (observability)
@@ -728,7 +755,7 @@ breaker), `ER_SERVER_SHUTDOWN` → 500 (fixed), a moved in-progress key blocked 
 | "Your turn" push | The waiting room makes browsers ask "my turn?" every 0.5–5 s; in "one out, one in" mode freed places sit empty until then (line ~23/s instead of 50/s, E5b) | later (SSE / WebSocket) |
 | Shared DB connections (ProxySQL) | Each pod has its own pools (7 × 2 connections); the pod count is capped by a connection budget (E7c) | next small phase |
 | Waiting-room drop cache | `POST /drops/:id/queue` reads the drop from MySQL on every call; 2 calls got 500 (connect timeout) with 5 pods (E7c) | small fix |
-| Product photos | The catalog has no images; the storefront shows a category emoji on a gradient | an image column + object storage |
+| CDN extras | One edge location, a local stand-in for a real CDN; no purge (a price can be 30 s old at the edge); `index.html` is not cached at the edge, so every visit pays one long round trip; TLS not measured; photos are made on request and not stored resized; uploads are generated artwork, not real seller uploads (no pre-signed S3 URLs) | later |
 | Browser end-to-end tests | The storefront has component tests with a fake API, no automated browser tests | Playwright |
 | HttpOnly refresh cookie | The storefront keeps tokens in localStorage (demo trade-off) | small API change |
 | 2FA extras | Sessions from before 2FA was turned on stay valid; no email alert on enable/disable/lockout; not mandatory for admins; no passkeys | later |

@@ -53,7 +53,7 @@ export function ProductPage() {
   return (
     <div className="grid gap-10 md:grid-cols-2 animate-fade-up">
       <div className="group">
-        <ProductArt category={p.category} size="lg" />
+        <ProductArt category={p.category} size="lg" productId={p.id} imageVersion={p.imageVersion} alt={p.name} />
       </div>
       <div className="flex flex-col">
         <Link to={`/products?category=${p.category ?? ''}`} className="text-sm font-semibold uppercase tracking-wide text-brand-600">
